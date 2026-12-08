@@ -1420,14 +1420,25 @@ func checkDaemonPluginVerified(apiURL, name string) (bool, string, string, error
 			Verified   bool   ` + "`json:\"verified\"`" + `
 			BlobDigest string ` + "`json:\"blob_digest\"`" + `
 			Digest     string ` + "`json:\"digest\"`" + `
+			Manifest   struct {
+				Name       string ` + "`json:\"name\"`" + `
+				BlobDigest string ` + "`json:\"blob_digest\"`" + `
+			} ` + "`json:\"manifest\"`" + `
 		} ` + "`json:\"plugins\"`" + `
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return false, "", "invalid JSON from /api/plugins", err
 	}
 	for _, p := range payload.Plugins {
-		if p.Name == name {
+		pName := p.Name
+		if pName == "" {
+			pName = p.Manifest.Name
+		}
+		if pName == name {
 			dig := p.BlobDigest
+			if dig == "" {
+				dig = p.Manifest.BlobDigest
+			}
 			if dig == "" {
 				dig = p.Digest
 			}
