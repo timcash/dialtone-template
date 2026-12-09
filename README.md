@@ -2,8 +2,9 @@
 
 `dialtone-template` is the canonical **Go CLI, any runtime** Dialtone plugin scaffold and compliance auditor, modeled on `timcash/template`.
 
-- **Go owns the CLI, metadata, and test runner (`cli.go`, `cli_test.go`, `test_runs.go`, `selftest.go`)** with zero third-party Go dependencies and no JSON test config files.
-- **Wrapped runtimes (`runtime/`)** can be written in Go, Rust, C, Python, or TypeScript and are built, linted, and tested by the Go CLI without ever shelling back into Go.
+- **Go owns the CLI, metadata, and top-level test runner (`cli.go`, `cli_test.go`, `test_runs.go`, `selftest.go`)** with zero third-party Go dependencies and no JSON test config files.
+- **Wrapped runtimes (`runtime/`)** can be written in Go, Rust, C, Python, or TypeScript and are built, linted, and tested from Go (`cli_test.go` invokes `cargo test`, C compiler tests, `unittest`, or `node --test`) without ever shelling back into Go.
+- **7-check compliance auditor (`dialtone template check <dir>`):** verifies Go metadata, 13 scaffold files, stdlib-only `go.mod`, Mode B `dialtone.plugin.test.v1` contract, README hygiene, AST complexity metrics, and Go top-level runtime test orchestration (`07-runtime-test-orchestration`).
 - **One binary, two roles:** runs as `./template.sh <cmd>` during repo development and as `dialtone template <cmd>` once installed as a `blob-binary` Dialtone plugin.
 
 ## Development Principles
