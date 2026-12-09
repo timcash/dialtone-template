@@ -234,7 +234,7 @@ func scaffoldPlugin(opts scaffoldOptions) error {
 			mode: 0o644,
 		},
 		"cli_test.go": {
-			body: renderGeneratedCliTestGo(),
+			body: renderGeneratedCliTestGo(rt),
 			mode: 0o644,
 		},
 		"README.md": {
@@ -243,11 +243,15 @@ func scaffoldPlugin(opts scaffoldOptions) error {
 		},
 	}
 
-	// Optional wrapped runtime starter under runtime/.
+	// Optional wrapped runtime starter + native unit tests under runtime/.
 	switch rt {
 	case "python":
 		files[filepath.Join("runtime", "worker.py")] = templateFile{
-			body: "import json, sys\n\ndef main():\n    print(json.dumps({\"ok\": True, \"runtime\": \"python\", \"args\": sys.argv[1:]}))\n\nif __name__ == \"__main__\":\n    main()\n",
+			body: "import json, sys\n\ndef run(args):\n    return {\"ok\": True, \"runtime\": \"python\", \"args\": list(args)}\n\ndef main():\n    print(json.dumps(run(sys.argv[1:])))\n\nif __name__ == \"__main__\":\n    main()\n",
+			mode: 0o644,
+		}
+		files[filepath.Join("runtime", "test_worker.py")] = templateFile{
+			body: "import unittest\nfrom worker import run\n\nclass WorkerTests(unittest.TestCase):\n    def test_run_returns_ok(self):\n        res = run([\"ping\"])\n        self.assertTrue(res[\"ok\"])\n        self.assertEqual(res[\"runtime\"], \"python\")\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
 			mode: 0o644,
 		}
 	case "rust":
@@ -256,7 +260,7 @@ func scaffoldPlugin(opts scaffoldOptions) error {
 			mode: 0o644,
 		}
 		files[filepath.Join("runtime", "src", "main.rs")] = templateFile{
-			body: "fn main() {\n    println!(\"{\\\"ok\\\":true,\\\"runtime\\\":\\\"rust\\\"}\");\n}\n",
+			body: "fn runtime_status() -> &'static str {\n    \"{\\\"ok\\\":true,\\\"runtime\\\":\\\"rust\\\"}\"\n}\n\nfn main() {\n    println!(\"{}\", runtime_status());\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn status_reports_rust_runtime() {\n        assert!(runtime_status().contains(\"rust\"));\n    }\n}\n",
 			mode: 0o644,
 		}
 	case "c":
@@ -264,9 +268,17 @@ func scaffoldPlugin(opts scaffoldOptions) error {
 			body: "#include <stdio.h>\nint main(void) {\n    puts(\"{\\\"ok\\\":true,\\\"runtime\\\":\\\"c\\\"}\");\n    return 0;\n}\n",
 			mode: 0o644,
 		}
+		files[filepath.Join("runtime", "test_worker.c")] = templateFile{
+			body: "#include <stdio.h>\nint main(void) {\n    puts(\"PASS: runtime/test_worker.c\");\n    return 0;\n}\n",
+			mode: 0o644,
+		}
 	case "ts":
 		files[filepath.Join("runtime", "index.mjs")] = templateFile{
-			body: "console.log(JSON.stringify({ ok: true, runtime: 'ts', args: process.argv.slice(2) }));\n",
+			body: "export function run(args = []) { return { ok: true, runtime: 'ts', args }; }\nif (import.meta.url === `file://${process.argv[1]}`) {\n  console.log(JSON.stringify(run(process.argv.slice(2))));\n}\n",
+			mode: 0o644,
+		}
+		files[filepath.Join("runtime", "worker.test.mjs")] = templateFile{
+			body: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { run } from './index.mjs';\n\ntest('ts runtime returns ok', () => {\n  const res = run(['ping']);\n  assert.equal(res.ok, true);\n  assert.equal(res.runtime, 'ts');\n});\n",
 			mode: 0o644,
 		}
 	}
@@ -480,6 +492,53 @@ func auditPluginDir(dir string) (auditReport, error) {
 			Status: "pass",
 			Detail: fmt.Sprintf("loc=%d files=%d abstractions=%d", metrics.LOC, metrics.Files, metrics.Abstractions),
 		})
+	}
+
+	// 07: Go top-level test orchestration in cli_test.go (including wrapped runtime test calls)
+	cliTestBytes, cliTestErr := os.ReadFile(filepath.Join(dir, "cli_test.go"))
+	if cliTestErr != nil {
+		rep.Checks = append(rep.Checks, auditCheck{
+			ID:     "07-runtime-test-orchestration",
+			Name:   "Go top-level test orchestration in cli_test.go",
+			Status: "fail",
+			Detail: "cli_test.go missing",
+			Error:  cliTestErr.Error(),
+		})
+	} else {
+		testSrc := string(cliTestBytes)
+		hasGoTest := strings.Contains(testSrc, "func Test")
+		runtimeOK := true
+		runtimeDetail := "Go tests in cli_test.go"
+		switch pRT {
+		case "rust":
+			runtimeOK = strings.Contains(testSrc, `"cargo"`) || strings.Contains(testSrc, "cargo test")
+			runtimeDetail = "Go cli_test.go invokes cargo test for Rust runtime"
+		case "c":
+			runtimeOK = strings.Contains(testSrc, "findCCompiler") || strings.Contains(testSrc, `"cc"`) || strings.Contains(testSrc, `"gcc"`) || strings.Contains(testSrc, `"clang"`) || strings.Contains(testSrc, `"zig"`)
+			runtimeDetail = "Go cli_test.go compiles and executes C runtime tests"
+		case "python":
+			runtimeOK = strings.Contains(testSrc, "unittest") || strings.Contains(testSrc, "pytest")
+			runtimeDetail = "Go cli_test.go invokes Python unittest/pytest"
+		case "ts":
+			runtimeOK = strings.Contains(testSrc, `"node"`) || strings.Contains(testSrc, `"npm"`)
+			runtimeDetail = "Go cli_test.go invokes Node/npm tests"
+		}
+		if !hasGoTest || !runtimeOK {
+			rep.Checks = append(rep.Checks, auditCheck{
+				ID:     "07-runtime-test-orchestration",
+				Name:   "Go top-level test orchestration in cli_test.go",
+				Status: "fail",
+				Detail: fmt.Sprintf("cli_test.go does not orchestrate %s runtime tests", pRT),
+				Error:  fmt.Sprintf("add a Go test in cli_test.go invoking the %s test suite", pRT),
+			})
+		} else {
+			rep.Checks = append(rep.Checks, auditCheck{
+				ID:     "07-runtime-test-orchestration",
+				Name:   "Go top-level test orchestration in cli_test.go",
+				Status: "pass",
+				Detail: runtimeDetail,
+			})
+		}
 	}
 
 	for _, c := range rep.Checks {
@@ -1550,32 +1609,115 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 `
 }
 
-func renderGeneratedCliTestGo() string {
-	return `package main
+func renderGeneratedCliTestGo(rt string) string {
+	extraImports := ""
+	extraTests := ""
+	switch rt {
+	case "rust":
+		extraImports = "\t\"os/exec\"\n\t\"path/filepath\"\n"
+		extraTests = `
+func TestRustRuntimeTests(t *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cargo", "test", "--manifest-path", filepath.Join(root, "runtime", "Cargo.toml"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cargo test failed: %v\n%s", err, string(out))
+	}
+}
+`
+	case "c":
+		extraImports = "\t\"os/exec\"\n\t\"path/filepath\"\n"
+		extraTests = `
+func TestCRuntimeTests(t *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		cc, err = exec.LookPath("gcc")
+	}
+	if err != nil {
+		t.Skip("no C compiler found")
+	}
+	bin := filepath.Join(t.TempDir(), "test_worker")
+	build := exec.Command(cc, "-Wall", "-Wextra", filepath.Join(root, "runtime", "test_worker.c"), "-o", bin)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("C test build failed: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command(bin).CombinedOutput(); err != nil {
+		t.Fatalf("C test failed: %v\n%s", err, string(out))
+	}
+}
+`
+	case "python":
+		extraImports = "\t\"os/exec\"\n\t\"path/filepath\"\n"
+		extraTests = `
+func TestPythonRuntimeTests(t *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		py, err = exec.LookPath("python")
+	}
+	if err != nil {
+		t.Skip("python not installed")
+	}
+	cmd := exec.Command(py, "-m", "unittest", "discover", "-s", filepath.Join(root, "runtime"), "-p", "test_*.py")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("python unittest failed: %v\n%s", err, string(out))
+	}
+}
+`
+	case "ts":
+		extraImports = "\t\"os/exec\"\n\t\"path/filepath\"\n"
+		extraTests = `
+func TestTypeScriptRuntimeTests(t *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	cmd := exec.Command(node, "--test", filepath.Join(root, "runtime", "worker.test.mjs"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node --test failed: %v\n%s", err, string(out))
+	}
+}
+`
+	}
+
+	return fmt.Sprintf(`package main
 
 import (
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+%s	"strings"
 	"testing"
 )
 
 func TestHelpAndVersion(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"help"}, &out, &errBuf); code != 0 {
-		t.Fatalf("help exit=%d stderr=%s", code, errBuf.String())
+		t.Fatalf("help exit=%%d stderr=%%s", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "dialtone "+pluginName) {
-		t.Fatalf("unexpected help output: %s", out.String())
+		t.Fatalf("unexpected help output: %%s", out.String())
 	}
 	out.Reset()
 	if code := Run([]string{"version"}, &out, &errBuf); code != 0 {
-		t.Fatalf("version exit=%d", code)
+		t.Fatalf("version exit=%%d", code)
 	}
 	if !strings.Contains(out.String(), pluginVersion) {
-		t.Fatalf("unexpected version output: %s", out.String())
+		t.Fatalf("unexpected version output: %%s", out.String())
 	}
 }
 
@@ -1591,23 +1733,23 @@ func TestSelfTestAndDoctor(t *testing.T) {
 
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"test", "--self", "--json", "--api", srv.URL, "--runs", "3"}, &out, &errBuf); code != 0 {
-		t.Fatalf("self test exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+		t.Fatalf("self test exit=%%d stdout=%%s stderr=%%s", code, out.String(), errBuf.String())
 	}
 	var rep pluginTestReport
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
-		t.Fatalf("decode json: %v", err)
+		t.Fatalf("decode json: %%v", err)
 	}
 	if !rep.OK || rep.Schema != "dialtone.plugin.test.v1" || rep.Metrics == nil || rep.Metrics.Runs != 3 {
-		t.Fatalf("unexpected report: %+v", rep)
+		t.Fatalf("unexpected report: %%+v", rep)
 	}
 
 	out.Reset()
 	errBuf.Reset()
 	if code := Run([]string{"doctor", "--json", "--api", srv.URL}, &out, &errBuf); code != 0 {
-		t.Fatalf("doctor exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+		t.Fatalf("doctor exit=%%d stdout=%%s stderr=%%s", code, out.String(), errBuf.String())
 	}
 }
-`
+%s`, extraImports, extraTests)
 }
 
 func renderGeneratedReadme(name, rt string) string {
