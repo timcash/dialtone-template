@@ -825,6 +825,7 @@ func renderGeneratedCliGo(name, rt string) string {
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -1037,6 +1038,12 @@ func runRepoBuild(args []string, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return 1
 	}
+	type manifestTarget struct {
+		Asset  string `+"`json:\"asset\"`"+`
+		SHA256 string `+"`json:\"sha256\"`"+`
+		Bytes  int64  `+"`json:\"bytes\"`"+`
+	}
+	manifestTargets := make(map[string]manifestTarget, len(targets))
 	for _, t := range targets {
 		parts := strings.Split(t, "/")
 		if len(parts) != 2 {
@@ -1061,7 +1068,22 @@ func runRepoBuild(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		_ = os.WriteFile(binPath+".sha256", []byte(fmt.Sprintf("%%s  %%s\n", sum, binName)), 0o644)
+		var sz int64
+		if fi, err := os.Stat(binPath); err == nil {
+			sz = fi.Size()
+		}
+		manifestTargets[t] = manifestTarget{Asset: binName, SHA256: sum, Bytes: sz}
 		_, _ = fmt.Fprintf(stdout, "built %%s (sha256:%%s)\n", binName, sum)
+	}
+	if mb, err := json.MarshalIndent(map[string]any{
+		"schema":  "dialtone.plugin.manifest.v1",
+		"name":    pluginName,
+		"repo":    "dialtone-" + pluginName,
+		"version": pluginVersion,
+		"runtime": pluginRuntime,
+		"targets": manifestTargets,
+	}, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(outDir, "plugin.json"), append(mb, '\n'), 0o644)
 	}
 	return 0
 }
