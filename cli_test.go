@@ -139,8 +139,8 @@ func TestSelfAuditAndCompiledBinarySmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auditPluginDir: %v", err)
 	}
-	if !rep.OK {
-		t.Fatalf("template repo failed self-audit: %+v", rep.Checks)
+	if !rep.OK || rep.Pass != 8 || rep.Fail != 0 {
+		t.Fatalf("template repo failed 8/8 self-audit (pass=%d fail=%d): %+v", rep.Pass, rep.Fail, rep.Checks)
 	}
 
 	// Compile the real binary and run Mode B --offline --json smoke test.
@@ -162,5 +162,26 @@ func TestSelfAuditAndCompiledBinarySmoke(t *testing.T) {
 	}
 	if !smokeRep.OK || smokeRep.Plugin != "template" {
 		t.Fatalf("unexpected smoke report: %+v", smokeRep)
+	}
+}
+
+func TestAuditFlagsLegacyGitHubAndAuthRefs(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "dialtone-legacy")
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"new", "legacy", "--dir", dest, "--runtime", "go"}, &out, &errBuf); code != 0 {
+		t.Fatalf("new legacy exit=%d stderr=%s", code, errBuf.String())
+	}
+	rep, err := auditPluginDir(dest)
+	if err != nil || !rep.OK || rep.Pass != 8 {
+		t.Fatalf("fresh scaffold expected 8/8 pass, got err=%v rep=%+v", err, rep)
+	}
+	// Inject a legacy GitHub URL into install.sh and confirm 08-dialtone-earth-native fails.
+	instPath := filepath.Join(dest, "install.sh")
+	if err := os.WriteFile(instPath, []byte("#!/bin/sh\ncurl https://github."+"com/timcash/dialtone-legacy/releases\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	badRep, err := auditPluginDir(dest)
+	if err != nil || badRep.OK || badRep.Fail != 1 {
+		t.Fatalf("expected 08-dialtone-earth-native failure, got err=%v rep=%+v", err, badRep)
 	}
 }

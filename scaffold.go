@@ -186,7 +186,7 @@ func scaffoldPlugin(opts scaffoldOptions) error {
 	rt := opts.Runtime
 	files := map[string]templateFile{
 		"go.mod": {
-			body: fmt.Sprintf("module github.com/timcash/dialtone-%s\n\ngo 1.24\n", name),
+			body: fmt.Sprintf("module dialtone.earth/plugins/dialtone-%s\n\ngo 1.24\n", name),
 			mode: 0o644,
 		},
 		"main.go": {
@@ -541,6 +541,24 @@ func auditPluginDir(dir string) (auditReport, error) {
 		}
 	}
 
+	// 08: Zero legacy GitHub runtime URLs or retired auth hub references
+	if legacyHits := findLegacyHubRefs(dir); len(legacyHits) > 0 {
+		rep.Checks = append(rep.Checks, auditCheck{
+			ID:     "08-dialtone-earth-native",
+			Name:   "Zero GitHub runtime URLs and retired auth refs",
+			Status: "fail",
+			Detail: fmt.Sprintf("found %d legacy reference(s)", len(legacyHits)),
+			Error:  "migrate to https://dialtone.earth: " + strings.Join(legacyHits, ", "),
+		})
+	} else {
+		rep.Checks = append(rep.Checks, auditCheck{
+			ID:     "08-dialtone-earth-native",
+			Name:   "Zero GitHub runtime URLs and retired auth refs",
+			Status: "pass",
+			Detail: "installers, README, and Go CLI are 100% dialtone.earth-native",
+		})
+	}
+
 	for _, c := range rep.Checks {
 		if c.Status == "pass" {
 			rep.Pass++
@@ -550,6 +568,38 @@ func auditPluginDir(dir string) (auditReport, error) {
 	}
 	rep.OK = rep.Fail == 0
 	return rep, nil
+}
+
+func findLegacyHubRefs(dir string) []string {
+	forbidden := []string{
+		"github." + "com/",
+		"raw.github" + "usercontent.com/",
+		"timcash/" + "auth",
+		"auth.dialtone." + "earth",
+		"vault.dialtone." + "earth",
+	}
+	targets := []string{"install.sh", "install.ps1", "README.md"}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
+				targets = append(targets, e.Name())
+			}
+		}
+	}
+	var hits []string
+	for _, rel := range targets {
+		raw, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil {
+			continue
+		}
+		text := string(raw)
+		for _, tok := range forbidden {
+			if strings.Contains(text, tok) {
+				hits = append(hits, rel+"("+tok+")")
+			}
+		}
+	}
+	return hits
 }
 
 func measureComplexity(dir string) (complexityMetrics, error) {
@@ -641,7 +691,7 @@ func renderInstallSh(name string) string {
 main() {
     set -eu
     install_dir=${DIALTONE_%s_INSTALL_DIR:-"$HOME/.local/bin"}
-    repo=${DIALTONE_%s_REPO:-"timcash/dialtone-%s"}
+    release_base=${DIALTONE_%s_RELEASE_BASE_URL:-"https://dialtone.earth/releases/dialtone-%s"}
     version=${DIALTONE_%s_VERSION:-""}
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -656,14 +706,14 @@ main() {
     os=$(uname -s | tr '[:upper:]' '[:lower:]')
     arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
     asset="dialtone-%s-${os}-${arch}"
-    base="https://github.com/${repo}/releases/latest/download"
+    base="${release_base%%/}/latest/download"
     if [ -n "$version" ]; then
-        base="https://github.com/${repo}/releases/download/${version}"
+        base="${release_base%%/}/download/${version}"
     fi
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' 0
-    curl -fsSL "${base}/${asset}" -o "$tmp/${asset}"
-    curl -fsSL "${base}/${asset}.sha256" -o "$tmp/${asset}.sha256"
+    curl -fsSL -A "dialtone-installer/1.0" "${base}/${asset}" -o "$tmp/${asset}"
+    curl -fsSL -A "dialtone-installer/1.0" "${base}/${asset}.sha256" -o "$tmp/${asset}.sha256"
     (cd "$tmp" && (sha256sum -c "${asset}.sha256" 2>/dev/null || shasum -a 256 -c "${asset}.sha256"))
     mkdir -p "$install_dir"
     chmod +x "$tmp/${asset}"
@@ -682,16 +732,17 @@ func renderInstallPs1(name string) string {
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$repo = if ($env:DIALTONE_%s_REPO) { $env:DIALTONE_%s_REPO } else { "timcash/dialtone-%s" }
+$releaseBase = if ($env:DIALTONE_%s_RELEASE_BASE_URL) { $env:DIALTONE_%s_RELEASE_BASE_URL.TrimEnd('/') } else { "https://dialtone.earth/releases/dialtone-%s" }
 $asset = "dialtone-%s-windows-amd64.exe"
-$base = if ($Version) { "https://github.com/$repo/releases/download/$Version" } else { "https://github.com/$repo/releases/latest/download" }
+$base = if ($Version) { "$releaseBase/download/$Version" } else { "$releaseBase/latest/download" }
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("dialtone-%s-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     $bin = Join-Path $tmp $asset
     $sumFile = Join-Path $tmp "$asset.sha256"
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $bin
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset.sha256" -OutFile $sumFile
+    $headers = @{ "User-Agent" = "dialtone-installer/1.0" }
+    Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$base/$asset" -OutFile $bin
+    Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$base/$asset.sha256" -OutFile $sumFile
     $expected = ((Get-Content $sumFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 $bin).Hash.ToLowerInvariant()
     if ($expected -ne $actual) { throw "SHA-256 mismatch: expected $expected got $actual" }
@@ -1762,12 +1813,19 @@ Dialtone `+"`%s`"+` plugin (stdlib-only Go CLI in `+"`cli.go`"+` + `+"`cli_test.
 Linux / macOS (`+"`install.sh`"+`):
 
 `+"```sh"+`
-sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/timcash/dialtone-%s/main/install.sh) && eval "$s"'
+curl -fsSL https://dialtone.earth/releases/dialtone-%s/install.sh | sh
 `+"```"+`
 
-Or build and hot-install locally as a Dialtone plugin:
+Windows PowerShell (`+"`install.ps1`"+`):
+
+`+"```powershell"+`
+irm https://dialtone.earth/releases/dialtone-%s/install.ps1 | iex
+`+"```"+`
+
+Or install from `+"`https://dialtone.earth/api/plugins`"+` / hot-install locally as a Dialtone plugin:
 
 `+"```sh"+`
+dialtone plugin install %s
 ./%s.sh build
 dialtone channel manifest allow %s --json
 ./%s.sh deploy --local
@@ -1782,5 +1840,5 @@ dialtone %s test --json          # Mode B installed binary self-test (dialtone.p
 dialtone %s doctor --json        # Host and daemon diagnostics
 dialtone %s status --json        # Plugin status
 `+"```"+`
-`, name, name, rt, name, name, name, name, name, name, name, name, name)
+`, name, name, rt, name, name, name, name, name, name, name, name, name, name, name)
 }

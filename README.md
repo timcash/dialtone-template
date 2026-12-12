@@ -4,7 +4,7 @@
 
 - **Go owns the CLI, metadata, and top-level test runner (`cli.go`, `cli_test.go`, `test_runs.go`, `selftest.go`)** with zero third-party Go dependencies and no JSON test config files.
 - **Wrapped runtimes (`runtime/`)** can be written in Go, Rust, C, Python, or TypeScript and are built, linted, and tested from Go (`cli_test.go` invokes `cargo test`, C compiler tests, `unittest`, or `node --test`) without ever shelling back into Go.
-- **7-check compliance auditor (`dialtone template check <dir>`):** verifies Go metadata, 13 scaffold files, stdlib-only `go.mod`, Mode B `dialtone.plugin.test.v1` contract, README hygiene, AST complexity metrics, and Go top-level runtime test orchestration (`07-runtime-test-orchestration`).
+- **8-check compliance auditor (`dialtone template check <dir>`):** verifies Go metadata, 13 scaffold files, stdlib-only `go.mod`, Mode B `dialtone.plugin.test.v1` contract, README hygiene, AST complexity metrics, Go top-level runtime test orchestration (`07-runtime-test-orchestration`), and zero-GitHub `dialtone.earth`-native hygiene (`08-dialtone-earth-native`).
 - **One binary, two roles:** runs as `./template.sh <cmd>` during repo development and as `dialtone template <cmd>` once installed as a `blob-binary` Dialtone plugin.
 
 ## Development Principles
@@ -21,18 +21,19 @@
 Linux / macOS (`install.sh`):
 
 ```sh
-sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/timcash/dialtone-template/main/install.sh) && eval "$s"'
+curl -fsSL https://dialtone.earth/releases/dialtone-template/install.sh | sh
 ```
 
 Windows PowerShell (`install.ps1`):
 
 ```powershell
-$s = curl.exe -fsSL https://raw.githubusercontent.com/timcash/dialtone-template/main/install.ps1 | Out-String; if ($LASTEXITCODE) { throw 'install.ps1 download failed' }; iex $s
+irm https://dialtone.earth/releases/dialtone-template/install.ps1 | iex
 ```
 
-Build and hot-install locally into Dialtone:
+Or install from `https://dialtone.earth/api/plugins` / hot-install locally into Dialtone:
 
 ```sh
+dialtone plugin install template
 ./template.sh build
 dialtone channel manifest allow template --json
 ./template.sh deploy --local
