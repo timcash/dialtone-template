@@ -72,10 +72,16 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version", "-V":
 		_, _ = fmt.Fprintf(stdout, "dialtone %s %s\n", pluginName, pluginVersion)
 		return 0
+	case "logs":
+		return runLogsCmd(args[1:], stdout, stderr)
 	case "auth":
 		return runAuth(args[1:], stdout, stderr)
 	case "new":
-		return runNew(args[1:], stdout, stderr)
+		rc := runNew(args[1:], stdout, stderr)
+		if rc == 0 {
+			emitPluginEvent("info", "event", "PLUGIN_SCAFFOLD", "Scaffolded new Dialtone plugin repo", strings.Join(args[1:], " "))
+		}
+		return rc
 	case "check":
 		return runCheck(args[1:], stdout, stderr)
 	case "doctor":
@@ -85,7 +91,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "test":
 		return dispatchTest(args[1:], stdout, stderr)
 	case "install":
-		return runRepoInstall(stdout, stderr)
+		rc := runRepoInstall(stdout, stderr)
+		if rc == 0 {
+			emitPluginEvent("info", "install", "PLUGIN_INSTALL", fmt.Sprintf("Installed %s %s dependencies", pluginName, pluginVersion), "")
+		} else {
+			emitPluginEvent("error", "error", "PLUGIN_INSTALL_ERR", fmt.Sprintf("Failed installing %s %s (exit %d)", pluginName, pluginVersion, rc), "")
+		}
+		return rc
 	case "lint":
 		return runRepoLint(stdout, stderr)
 	case "format":
@@ -93,7 +105,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "build":
 		return runRepoBuild(args[1:], stdout, stderr)
 	case "deploy":
-		return runRepoDeploy(args[1:], stdout, stderr)
+		rc := runRepoDeploy(args[1:], stdout, stderr)
+		if rc == 0 {
+			emitPluginEvent("info", "install", "PLUGIN_DEPLOY", fmt.Sprintf("Deployed %s %s locally", pluginName, pluginVersion), "")
+		} else {
+			emitPluginEvent("error", "error", "PLUGIN_DEPLOY_ERR", fmt.Sprintf("Deploy of %s %s failed (exit %d)", pluginName, pluginVersion, rc), "")
+		}
+		return rc
 	case "share":
 		return runRepoShare(stdout, stderr)
 	case "clean":
