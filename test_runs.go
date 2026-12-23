@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+var (
+	writeRecordFile        = os.WriteFile
+	testOutputScanMaxBytes = 1024 * 1024
+)
+
 type goTestEvent struct {
 	Time    string  `json:"Time"`
 	Action  string  `json:"Action"`
@@ -118,6 +123,16 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 	passCount, failCount, skipCount := 0, 0, 0
 
 	scanner := bufio.NewScanner(&rawOut)
+	maxToken := testOutputScanMaxBytes
+	if maxToken <= 0 {
+		maxToken = 1024 * 1024
+	}
+	initBuf := 4096
+	if maxToken < initBuf {
+		initBuf = maxToken
+	}
+	scanner.Buffer(make([]byte, initBuf), maxToken)
+
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var ev goTestEvent
@@ -146,10 +161,17 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "scan go test output: %v\n", err)
+		return 1
+	}
 
 	logFileName := runID + ".log"
 	jsonFileName := runID + ".json"
-	_ = os.WriteFile(filepath.Join(logsDir, logFileName), logBuf.Bytes(), 0o644)
+	if err := writeRecordFile(filepath.Join(logsDir, logFileName), logBuf.Bytes(), 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write test log: %v\n", err)
+		return 1
+	}
 
 	record := recordedTestRun{
 		Schema:     "dialtone.test.run.v1",
@@ -165,10 +187,20 @@ func runRepoTests(args []string, stdout, stderr io.Writer) int {
 		LogFile:    logFileName,
 		Cases:      cases,
 	}
-	recBytes, _ := json.MarshalIndent(record, "", "  ")
+	recBytes, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "marshal test run json: %v\n", err)
+		return 1
+	}
 	recBytes = append(recBytes, '\n')
-	_ = os.WriteFile(filepath.Join(logsDir, jsonFileName), recBytes, 0o644)
-	_ = os.WriteFile(filepath.Join(logsDir, "state.json"), recBytes, 0o644)
+	if err := writeRecordFile(filepath.Join(logsDir, jsonFileName), recBytes, 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write test run json: %v\n", err)
+		return 1
+	}
+	if err := writeRecordFile(filepath.Join(logsDir, "state.json"), recBytes, 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write test state json: %v\n", err)
+		return 1
+	}
 
 	for _, c := range cases {
 		_, _ = fmt.Fprintf(stdout, "[%s] %s (%.3fs)\n", strings.ToUpper(c.Status), c.Name, c.ElapsedSec)
